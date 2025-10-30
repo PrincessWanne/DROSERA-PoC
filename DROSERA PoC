@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+/*
+  Drosera — Bridge Finality Timeout Response (v0.20)
+  - Implements IResponse
+  - Called only when BridgeFinalityTimeoutTrap.shouldRespond() == true
+  - Can be wired to pause a bridge, emit alerts, or trigger recovery logic
+*/
+
+interface IResponse {
+    /// Drosera calls respond() when a trap signals true.
+    /// @param payload Data from trap.shouldRespond (context on reason/thresholds hit)
+    function respond(bytes calldata payload) external;
+}
+
+/// Example interface for a pausable bridge manager (optional integration)
+interface IBridgeManager {
+    function pauseBridge() external;
+    function unpauseBridge() external;
+}
+
+contract BridgeFinalityTimeoutResponse is IResponse {
+    address public immutable DROsERA; // authorized Drosera controller
+    address public immutable BRIDGE_MANAGER; // optional target contract
+
+    event BridgeTimeoutDetected(
+        uint32 totalUnfinalized,
+        uint32 windowSnapshots,
+        uint32 maxOldestSeconds,
+        uint64 newestBlock,
+        uint64 oldestBlock
+    );
+
+    constructor(address drosera, address bridgeManager) {
+        DROsERA = drosera;
+        BRIDGE_MANAGER = bridgeManager;
+    }
+
+    modifier onlyDrosera() {
+        require(msg.sender == DROsERA, "Not authorized");
+        _;
+    }
+
+    /// Called by Drosera when BridgeFinalityTimeoutTrap.shouldRespond() == true.
+    function respond(bytes calldata payload) external override onlyDrosera {
+        // Decode the same payload format from the Trap
+        (
+            uint32 totalUnfinalized,
+            uint32 windowSnapshots,
+            uint32 maxOldestSeconds,
+            uint64 newestBlock,
+            uint64 oldestBlock
+        ) = abi.decode(payload, (uint32, uint32, uint32, uint64, uint64));
+
+        emit BridgeTimeoutDetected(
+            totalUnfinalized,
+            windowSnapshots,
+            maxOldestSeconds,
+            newestBlock,
+            oldestBlock
+        );
+
+        // Optionally pause the bridge if integrated
+        if (BRIDGE_MANAGER != address(0)) {
+            try IBridgeManager(BRIDGE_MANAGER).pauseBridge() {
+                // bridge successfully paused
+            } catch {
+                // ignore errors — logging is enough
+            }
+        }
+    }
+}
