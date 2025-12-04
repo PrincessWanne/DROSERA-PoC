@@ -102,4 +102,3 @@ contract BridgeFinalityTimeoutResponse is IResponse {
             try bridgeManager.pauseBridge() {} catch {}
         }
     }
-}
