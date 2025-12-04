@@ -2,27 +2,31 @@
 pragma solidity ^0.8.20;
 
 /*
-  Drosera — Bridge Finality Timeout Response (v0.20)
-  - Implements IResponse
-  - Called only when BridgeFinalityTimeoutTrap.shouldRespond() == true
-  - Can be wired to pause a bridge, emit alerts, or trigger recovery logic
+  Drosera — Bridge Finality Timeout Response (Corrected PoC Version)
+  - Adds owner role
+  - Supports two authorized callers (Drosera relay + TrapConfig)
+  - Fixes hard-coded msg.sender issue
+  - Upgradable caller addresses
 */
 
 interface IResponse {
-    /// Drosera calls respond() when a trap signals true.
-    /// @param payload Data from trap.shouldRespond (context on reason/thresholds hit)
     function respond(bytes calldata payload) external;
 }
 
-/// Example interface for a pausable bridge manager (optional integration)
 interface IBridgeManager {
     function pauseBridge() external;
     function unpauseBridge() external;
 }
 
 contract BridgeFinalityTimeoutResponse is IResponse {
-    address public immutable DROsERA; // authorized Drosera controller
-    address public immutable BRIDGE_MANAGER; // optional target contract
+    address public owner;
+
+    // Authorized callers (Drosera relay + TrapConfig)
+    address public caller1;
+    address public caller2;
+
+    // Optional integration target
+    IBridgeManager public immutable bridgeManager;
 
     event BridgeTimeoutDetected(
         uint32 totalUnfinalized,
@@ -32,19 +36,46 @@ contract BridgeFinalityTimeoutResponse is IResponse {
         uint64 oldestBlock
     );
 
-    constructor(address drosera, address bridgeManager) {
-        DROsERA = drosera;
-        BRIDGE_MANAGER = bridgeManager;
-    }
+    event OwnerChanged(address indexed oldOwner, address indexed newOwner);
+    event CallersUpdated(address indexed c1, address indexed c2);
 
-    modifier onlyDrosera() {
-        require(msg.sender == DROsERA, "Not authorized");
+    modifier onlyOwner() {
+        require(msg.sender == owner, "NOT_OWNER");
         _;
     }
 
-    /// Called by Drosera when BridgeFinalityTimeoutTrap.shouldRespond() == true.
-    function respond(bytes calldata payload) external override onlyDrosera {
-        // Decode the same payload format from the Trap
+    modifier onlyAuthorized() {
+        require(
+            msg.sender == caller1 || msg.sender == caller2,
+            "NOT_AUTHORIZED"
+        );
+        _;
+    }
+
+    constructor(
+        address _caller1,      // Drosera/relay (or zero for now)
+        address _caller2,      // TrapConfig (set after apply)
+        address _bridgeManager // optional
+    ) {
+        owner = msg.sender;
+        caller1 = _caller1;
+        caller2 = _caller2;
+        bridgeManager = IBridgeManager(_bridgeManager);
+    }
+
+    function setOwner(address newOwner) external onlyOwner {
+        require(newOwner != address(0), "ZERO_OWNER");
+        emit OwnerChanged(owner, newOwner);
+        owner = newOwner;
+    }
+
+    function setCallers(address _c1, address _c2) external onlyOwner {
+        caller1 = _c1;
+        caller2 = _c2;
+        emit CallersUpdated(_c1, _c2);
+    }
+
+    function respond(bytes calldata payload) external override onlyAuthorized {
         (
             uint32 totalUnfinalized,
             uint32 windowSnapshots,
@@ -52,6 +83,10 @@ contract BridgeFinalityTimeoutResponse is IResponse {
             uint64 newestBlock,
             uint64 oldestBlock
         ) = abi.decode(payload, (uint32, uint32, uint32, uint64, uint64));
+
+        // optional sanity checks
+        if (windowSnapshots == 0) return;
+        if (newestBlock < oldestBlock) return;
 
         emit BridgeTimeoutDetected(
             totalUnfinalized,
@@ -61,13 +96,10 @@ contract BridgeFinalityTimeoutResponse is IResponse {
             oldestBlock
         );
 
-        // Optionally pause the bridge if integrated
-        if (BRIDGE_MANAGER != address(0)) {
-            try IBridgeManager(BRIDGE_MANAGER).pauseBridge() {
-                // bridge successfully paused
-            } catch {
-                // ignore errors — logging is enough
-            }
+        // optional pause
+        address bm = address(bridgeManager);
+        if (bm != address(0)) {
+            try bridgeManager.pauseBridge() {} catch {}
         }
     }
 }
